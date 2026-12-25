@@ -4,6 +4,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 
+pub mod ffi;
 pub mod idle;
 pub mod pool;
 pub mod seqlock;
@@ -14,8 +15,8 @@ pub use idle::{monotonic_now_ns, IdleDeadline, IdleEpoch};
 pub use pool::{KeyedCoalescer, WorkerPool, WorkerPoolConfig};
 pub use seqlock::{CachePadded, SeqLock};
 pub use shm::{
-    default_state_path, CompositorSnapshot, SharedStateReader, SharedStateWriter,
-    SHARED_STATE_ABI_VERSION,
+    default_control_path, default_state_path, osd_event_kind, CompositorSnapshot, KeybindsSignal,
+    OsdEvent, SharedStateReader, SharedStateWriter, OSD_EVENT_RING_LEN, SHARED_STATE_ABI_VERSION,
 };
 pub use triple_buffer::{triple_buffer, TripleConsumer, TripleProducer};
 

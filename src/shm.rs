@@ -20,6 +20,47 @@ pub const SHARED_STATE_MAGIC: [u8; 8] = *b"ATOMICAL";
 pub const SHARED_STATE_ABI_VERSION: u32 = 1;
 /// Maximum UTF-8 byte length stored inline for the keyboard layout name.
 pub const MAX_KB_LAYOUT_BYTES: usize = 63;
+/// Number of entries in the lock-free OSD/media event ring.
+pub const OSD_EVENT_RING_LEN: usize = 8;
+
+/// Event kinds written by KitWM into the shared OSD ring so the shell updates
+/// immediately without waiting for `pactl subscribe` or sysfs polling.
+pub mod osd_event_kind {
+    /// Adjust default sink volume by signed `delta` percent.
+    pub const VOLUME_DELTA: u8 = 1;
+    /// Toggle default sink mute state.
+    pub const VOLUME_MUTE_TOGGLE: u8 = 2;
+    /// Toggle default source (mic) mute state.
+    pub const MIC_MUTE_TOGGLE: u8 = 3;
+    /// Adjust display brightness by signed `delta` percent.
+    pub const BRIGHTNESS_DELTA: u8 = 4;
+    /// Set display brightness OSD directly to `value` percent.
+    pub const BRIGHTNESS_PERCENT: u8 = 5;
+    /// Set sink volume OSD directly to `value` percent (`flags & 1` = muted).
+    pub const VOLUME_PERCENT: u8 = 6;
+    /// Set sink mute explicitly (`flags & 1` = muted).
+    pub const VOLUME_SET_MUTE: u8 = 7;
+    /// Set source mute explicitly (`flags & 1` = muted).
+    pub const MIC_SET_MUTE: u8 = 8;
+}
+
+/// One instant compositor-to-shell OSD event inside [`CompositorSnapshot`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OsdEvent {
+    /// Monotonic event sequence number (`1..`). `0` denotes an empty slot.
+    pub seq: u64,
+    /// Event kind from [`osd_event_kind`].
+    pub kind: u8,
+    /// Signed percentage step (for `*_DELTA` events).
+    pub delta: i8,
+    /// Absolute percentage `0..=100` (for `*_PERCENT` events).
+    pub value: u8,
+    /// Event flags (bit 0 = muted where applicable).
+    pub flags: u8,
+    /// Reserved padding for explicit alignment.
+    pub _pad: u32,
+}
 
 /// Default shared-state path beneath `$XDG_RUNTIME_DIR`.
 pub fn default_state_path() -> Option<PathBuf> {
@@ -29,6 +70,16 @@ pub fn default_state_path() -> Option<PathBuf> {
         return None;
     }
     Some(path.join("bwliss-atomical.state"))
+}
+
+/// Default shared control-signal path beneath `$XDG_RUNTIME_DIR`.
+pub fn default_control_path() -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let path = PathBuf::from(dir);
+    if !path.is_absolute() {
+        return None;
+    }
+    Some(path.join("bwliss-atomical.ctl"))
 }
 
 /// Plain snapshot copied out of shared memory without holding any lock.
@@ -81,6 +132,20 @@ pub struct CompositorSnapshot {
     pub kb_layout_len: u8,
     /// Inline UTF-8 keyboard layout name.
     pub kb_layout: [u8; MAX_KB_LAYOUT_BYTES],
+    /// Currently focused compositor window ID (`0` when none).
+    pub focused_window_id: u64,
+    /// Byte length of valid UTF-8 prefix in `focused_title`.
+    pub focused_title_len: u16,
+    /// Byte length of valid UTF-8 prefix in `focused_app_id`.
+    pub focused_app_id_len: u16,
+    /// Inline UTF-8 focused window title (zero-copy via SeqLock).
+    pub focused_title: [u8; 160],
+    /// Inline UTF-8 focused window app_id (zero-copy via SeqLock).
+    pub focused_app_id: [u8; 96],
+    /// Monotonic sequence counter for `osd_events`.
+    pub osd_event_seq: u64,
+    /// Ring buffer of recent instant OSD events (volume, mute, brightness).
+    pub osd_events: [OsdEvent; OSD_EVENT_RING_LEN],
 }
 
 impl Default for CompositorSnapshot {
@@ -109,6 +174,13 @@ impl Default for CompositorSnapshot {
             flags: 0,
             kb_layout_len: 0,
             kb_layout: [0; MAX_KB_LAYOUT_BYTES],
+            focused_window_id: 0,
+            focused_title_len: 0,
+            focused_app_id_len: 0,
+            focused_title: [0; 160],
+            focused_app_id: [0; 96],
+            osd_event_seq: 0,
+            osd_events: [OsdEvent::default(); OSD_EVENT_RING_LEN],
         }
     }
 }
@@ -131,6 +203,57 @@ impl CompositorSnapshot {
         self.kb_layout = [0; MAX_KB_LAYOUT_BYTES];
         self.kb_layout[..len].copy_from_slice(&bytes[..len]);
         self.kb_layout_len = len as u8;
+    }
+
+    /// Returns the inline focused window title as a UTF-8 slice.
+    #[inline]
+    pub fn focused_title_str(&self) -> &str {
+        let len = usize::from(self.focused_title_len).min(160);
+        std::str::from_utf8(&self.focused_title[..len]).unwrap_or("")
+    }
+
+    /// Returns the inline focused window app_id as a UTF-8 slice.
+    #[inline]
+    pub fn focused_app_id_str(&self) -> &str {
+        let len = usize::from(self.focused_app_id_len).min(96);
+        std::str::from_utf8(&self.focused_app_id[..len]).unwrap_or("")
+    }
+
+    /// Sets the inline focused window metadata (truncated on UTF-8 boundaries).
+    pub fn set_focused_window(&mut self, id: u64, title: &str, app_id: &str) {
+        self.focused_window_id = id;
+        let tb = title.as_bytes();
+        let mut tlen = tb.len().min(160);
+        while tlen > 0 && (tb[tlen - 1] & 0xC0) == 0x80 && tlen < tb.len() {
+            tlen -= 1;
+        }
+        self.focused_title = [0; 160];
+        self.focused_title[..tlen].copy_from_slice(&tb[..tlen]);
+        self.focused_title_len = tlen as u16;
+
+        let ab = app_id.as_bytes();
+        let mut alen = ab.len().min(96);
+        while alen > 0 && (ab[alen - 1] & 0xC0) == 0x80 && alen < ab.len() {
+            alen -= 1;
+        }
+        self.focused_app_id = [0; 96];
+        self.focused_app_id[..alen].copy_from_slice(&ab[..alen]);
+        self.focused_app_id_len = alen as u16;
+    }
+
+    /// Returns all OSD events with `seq > last_seq` in ascending order.
+    pub fn osd_events_since(&self, last_seq: u64) -> Vec<OsdEvent> {
+        if self.osd_event_seq <= last_seq {
+            return Vec::new();
+        }
+        let mut out: Vec<OsdEvent> = self
+            .osd_events
+            .iter()
+            .copied()
+            .filter(|ev| ev.seq > last_seq && ev.kind != 0)
+            .collect();
+        out.sort_unstable_by_key(|ev| ev.seq);
+        out
     }
 
     /// Returns true if `compositor_pid` is still alive on this host.
@@ -298,6 +421,38 @@ impl SharedStateWriter {
         self.local.output_count = output_count;
         self.local.workspace_rev = self.local.workspace_rev.wrapping_add(1);
         self.publish();
+    }
+
+    /// Publishes the currently focused window metadata over shared memory.
+    #[inline]
+    pub fn set_focused_window(&mut self, id: u64, title: &str, app_id: &str) {
+        if self.local.focused_window_id == id
+            && self.local.focused_title_str() == title
+            && self.local.focused_app_id_str() == app_id
+        {
+            return;
+        }
+        self.local.set_focused_window(id, title, app_id);
+        self.local.client_rev = self.local.client_rev.wrapping_add(1);
+        self.publish();
+    }
+
+    /// Appends one instant OSD event into the ring and publishes via seqlock.
+    #[inline]
+    pub fn push_osd_event(&mut self, kind: u8, delta: i8, value: u8, flags: u8) -> u64 {
+        let next = self.local.osd_event_seq.wrapping_add(1).max(1);
+        let slot = (next as usize) % OSD_EVENT_RING_LEN;
+        self.local.osd_event_seq = next;
+        self.local.osd_events[slot] = OsdEvent {
+            seq: next,
+            kind,
+            delta,
+            value,
+            flags,
+            _pad: 0,
+        };
+        self.publish();
+        next
     }
 
     /// Bumps the frame sequence counter (and optional backdrop revision).
@@ -481,9 +636,209 @@ pub fn state_file_exists(path: &Path) -> bool {
     unsafe { libc::stat(cpath.as_ptr(), stat.as_mut_ptr()) == 0 }
 }
 
+const CTL_MAGIC: [u8; 8] = *b"ATOMCTL1";
+const CTL_ABI_VERSION: u32 = 1;
+
+#[repr(C, align(64))]
+struct ControlLayout {
+    magic: [u8; 8],
+    abi_version: u32,
+    _reserved: u32,
+    keybinds_rev: AtomicU64,
+    _pad: [u8; 40],
+}
+
+const CTL_LEN: usize = std::mem::size_of::<ControlLayout>();
+
+/// Cross-process lock-free revision signal for shell -> compositor reloads
+/// (currently keybind table edits saved to `~/.config/bwliss/keybinds.json`).
+pub struct KeybindsSignal {
+    ptr: NonNull<ControlLayout>,
+    path: PathBuf,
+    _file: File,
+    unlink_on_drop: bool,
+}
+
+unsafe impl Send for KeybindsSignal {}
+unsafe impl Sync for KeybindsSignal {}
+
+impl KeybindsSignal {
+    /// Opens an existing control segment or atomically creates a fresh one.
+    pub fn open_or_create(path: impl Into<PathBuf>) -> std::io::Result<Self> {
+        let path = path.into();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(sig) = Self::try_open_rw(&path) {
+            return Ok(sig);
+        }
+        let tmp = path.with_extension(format!("ctl-tmp-{}", std::process::id()));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
+        file.set_len(CTL_LEN as u64)?;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        let ptr = map_ctl_rw(&file)?;
+        unsafe {
+            let layout = ptr.as_ptr();
+            ptr::write_bytes(layout, 0, 1);
+            (*layout).magic = CTL_MAGIC;
+            (*layout).abi_version = CTL_ABI_VERSION;
+            (*layout).keybinds_rev = AtomicU64::new(0);
+        }
+        fence(Ordering::Release);
+        match fs::hard_link(&tmp, &path) {
+            Ok(()) => {
+                let _ = fs::remove_file(&tmp);
+                Ok(Self {
+                    ptr,
+                    path,
+                    _file: file,
+                    unlink_on_drop: false,
+                })
+            }
+            Err(_) => {
+                // Another process created the segment first; reopen theirs, or
+                // replace it if it was corrupt/undersized.
+                if let Ok(existing) = Self::try_open_rw(&path) {
+                    unsafe { libc::munmap(ptr.as_ptr().cast(), CTL_LEN) };
+                    let _ = fs::remove_file(&tmp);
+                    return Ok(existing);
+                }
+                fs::rename(&tmp, &path)?;
+                Ok(Self {
+                    ptr,
+                    path,
+                    _file: file,
+                    unlink_on_drop: false,
+                })
+            }
+        }
+    }
+
+    /// Opens or creates the default `$XDG_RUNTIME_DIR/bwliss-atomical.ctl`.
+    pub fn open_or_create_default() -> Option<Self> {
+        let path = default_control_path()?;
+        Self::open_or_create(path).ok()
+    }
+
+    fn try_open_rw(path: &Path) -> std::io::Result<Self> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        if (file.metadata()?.len() as usize) < CTL_LEN {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "atomical control segment too small",
+            ));
+        }
+        let ptr = map_ctl_rw(&file)?;
+        let ok = unsafe {
+            let l = ptr.as_ref();
+            l.magic == CTL_MAGIC && l.abi_version == CTL_ABI_VERSION
+        };
+        if !ok {
+            unsafe { libc::munmap(ptr.as_ptr().cast(), CTL_LEN) };
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "atomical control header mismatch",
+            ));
+        }
+        Ok(Self {
+            ptr,
+            path: path.to_path_buf(),
+            _file: file,
+            unlink_on_drop: false,
+        })
+    }
+
+    /// Removes the backing file when dropped (useful in tests).
+    pub fn set_unlink_on_drop(&mut self, unlink: bool) {
+        self.unlink_on_drop = unlink;
+    }
+
+    /// Increments the keybinds revision counter and returns the new version.
+    #[inline]
+    pub fn bump(&self) -> u64 {
+        unsafe {
+            self.ptr
+                .as_ref()
+                .keybinds_rev
+                .fetch_add(1, Ordering::Release)
+                .wrapping_add(1)
+        }
+    }
+
+    /// Reads the current keybinds revision counter with zero syscalls.
+    #[inline]
+    pub fn version(&self) -> u64 {
+        unsafe { self.ptr.as_ref().keybinds_rev.load(Ordering::Acquire) }
+    }
+}
+
+impl Drop for KeybindsSignal {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(self.ptr.as_ptr().cast(), CTL_LEN);
+        }
+        if self.unlink_on_drop {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn map_ctl_rw(file: &File) -> std::io::Result<NonNull<ControlLayout>> {
+    let raw = unsafe {
+        libc::mmap(
+            ptr::null_mut(),
+            CTL_LEN,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if raw == libc::MAP_FAILED {
+        return Err(std::io::Error::last_os_error());
+    }
+    NonNull::new(raw.cast())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "null ctl mmap"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osd_event_ring_and_keybinds_signal_roundtrip() {
+        let dir = std::env::temp_dir();
+        let state_path = dir.join(format!("atomical-osd-test-{}.state", std::process::id()));
+        let ctl_path = dir.join(format!("atomical-ctl-test-{}.ctl", std::process::id()));
+
+        let mut writer = SharedStateWriter::create(&state_path).unwrap();
+        writer.set_unlink_on_drop(true);
+        let reader = SharedStateReader::open(&state_path).unwrap();
+
+        for i in 0..10u8 {
+            writer.push_osd_event(osd_event_kind::BRIGHTNESS_DELTA, 5, i, 0);
+        }
+        let snap = reader.read();
+        let events = snap.osd_events_since(6);
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0].seq, 7);
+        assert_eq!(events[3].seq, 10);
+        assert_eq!(events[3].kind, osd_event_kind::BRIGHTNESS_DELTA);
+        assert_eq!(events[3].delta, 5);
+
+        let mut sig_a = KeybindsSignal::open_or_create(&ctl_path).unwrap();
+        sig_a.set_unlink_on_drop(true);
+        let sig_b = KeybindsSignal::open_or_create(&ctl_path).unwrap();
+        assert_eq!(sig_b.version(), 0);
+        let v1 = sig_a.bump();
+        assert_eq!(v1, 1);
+        assert_eq!(sig_b.version(), 1);
+    }
 
     #[test]
     fn shared_state_roundtrips_across_writer_and_reader() {

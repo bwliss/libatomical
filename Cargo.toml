@@ -11,6 +11,7 @@ description = "Lock-free state, thread pool, and cross-process SHM synchronizati
 [lib]
 name = "atomical"
 path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 libc = "0.2"
