@@ -1,0 +1,16 @@
+[package]
+name = "atomical"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+authors = ["buwryy <hello@buwryy.net>"]
+repository = "https://git.buwryy.net/bwliss/libatomical"
+description = "Lock-free state, thread pool, and cross-process SHM synchronization for Bwliss and KitWM"
+
+[lib]
+name = "atomical"
+path = "src/lib.rs"
+
+[dependencies]
+libc = "0.2"
