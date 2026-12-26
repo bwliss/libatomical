@@ -358,6 +358,15 @@ impl ShmClientSummary {
     }
 }
 
+fn sanitize_display_tag(display: &str) -> Option<String> {
+    let tag: String = display
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    (!tag.is_empty()).then_some(tag)
+}
+
 /// Default shared-state path beneath `$XDG_RUNTIME_DIR`.
 pub fn default_state_path() -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
@@ -368,6 +377,18 @@ pub fn default_state_path() -> Option<PathBuf> {
     Some(path.join("bwliss-atomical.state"))
 }
 
+/// Per-display shared-state path beneath `$XDG_RUNTIME_DIR` so nested
+/// compositors never overwrite the host session's segment.
+pub fn state_path_for(display: &str) -> Option<PathBuf> {
+    let tag = sanitize_display_tag(display)?;
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let path = PathBuf::from(dir);
+    if !path.is_absolute() {
+        return None;
+    }
+    Some(path.join(format!("bwliss-atomical-{tag}.state")))
+}
+
 /// Default shared control-signal path beneath `$XDG_RUNTIME_DIR`.
 pub fn default_control_path() -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
@@ -376,6 +397,17 @@ pub fn default_control_path() -> Option<PathBuf> {
         return None;
     }
     Some(path.join("bwliss-atomical.ctl"))
+}
+
+/// Per-display shared control-signal path beneath `$XDG_RUNTIME_DIR`.
+pub fn control_path_for(display: &str) -> Option<PathBuf> {
+    let tag = sanitize_display_tag(display)?;
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let path = PathBuf::from(dir);
+    if !path.is_absolute() {
+        return None;
+    }
+    Some(path.join(format!("bwliss-atomical-{tag}.ctl")))
 }
 
 /// Plain snapshot copied out of shared memory without holding any lock.
@@ -734,6 +766,17 @@ impl SharedStateWriter {
         Self::create(path)
     }
 
+    /// Creates a per-display state segment beneath `$XDG_RUNTIME_DIR`.
+    pub fn create_for_display(display: &str) -> std::io::Result<Self> {
+        let path = state_path_for(display).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "XDG_RUNTIME_DIR unset or display invalid",
+            )
+        })?;
+        Self::create(path)
+    }
+
     /// Removes the backing file when this writer drops (useful in tests).
     pub fn set_unlink_on_drop(&mut self, unlink: bool) {
         self.unlink_on_drop = unlink;
@@ -929,6 +972,12 @@ impl SharedStateReader {
     /// Opens the default `$XDG_RUNTIME_DIR/bwliss-atomical.state` segment.
     pub fn open_default() -> Option<Self> {
         let path = default_state_path()?;
+        Self::open(path).ok()
+    }
+
+    /// Opens the per-display state segment beneath `$XDG_RUNTIME_DIR`.
+    pub fn open_for_display(display: &str) -> Option<Self> {
+        let path = state_path_for(display)?;
         Self::open(path).ok()
     }
 
@@ -1310,6 +1359,12 @@ impl ControlChannel {
         Self::create_fresh(path).ok()
     }
 
+    /// Creates a fresh per-display control segment beneath `$XDG_RUNTIME_DIR`.
+    pub fn create_fresh_for_display(display: &str) -> Option<Self> {
+        let path = control_path_for(display)?;
+        Self::create_fresh(path).ok()
+    }
+
     /// Opens an existing control segment or atomically creates a fresh one.
     pub fn open_or_create(path: impl Into<PathBuf>) -> std::io::Result<Self> {
         let path = path.into();
@@ -1366,6 +1421,12 @@ impl ControlChannel {
     /// Opens or creates the default `$XDG_RUNTIME_DIR/bwliss-atomical.ctl`.
     pub fn open_or_create_default() -> Option<Self> {
         let path = default_control_path()?;
+        Self::open_or_create(path).ok()
+    }
+
+    /// Opens or creates the per-display control segment beneath `$XDG_RUNTIME_DIR`.
+    pub fn open_or_create_for_display(display: &str) -> Option<Self> {
+        let path = control_path_for(display)?;
         Self::open_or_create(path).ok()
     }
 
