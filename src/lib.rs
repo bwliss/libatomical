@@ -1,22 +1,33 @@
-//! Lock-free state handoff, coalescing worker pool, deadline-driven idle
-//! tracking, and cross-process shared-memory state for Bwliss and KitWM.
+//! Lock-free state handoff, coalescing worker pools, monotonic timers,
+//! aquaFX-style logging, deadline-driven idle tracking, and cross-process
+//! shared-memory state for Bwliss and KitWM.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 
 pub mod ffi;
 pub mod idle;
+pub mod logging;
 pub mod pool;
 pub mod seqlock;
 pub mod shm;
+pub mod timer;
 pub mod triple_buffer;
 
 pub use idle::{monotonic_now_ns, IdleDeadline, IdleEpoch};
-pub use pool::{KeyedCoalescer, WorkerPool, WorkerPoolConfig};
+pub use logging::{Level as LogLevel, LogSink, MemorySink, NullSink, SessionLog, StderrSink, SESSION_LOG};
+pub use pool::{global_pool, io_pool, spawn_named, KeyedCoalescer, WorkerPool, WorkerPoolConfig};
 pub use seqlock::{CachePadded, SeqLock};
 pub use shm::{
-    default_control_path, default_state_path, osd_event_kind, CompositorSnapshot, KeybindsSignal,
-    OsdEvent, SharedStateReader, SharedStateWriter, OSD_EVENT_RING_LEN, SHARED_STATE_ABI_VERSION,
+    client_flags, default_control_path, default_state_path, osd_event_kind, shm_cmd_kind,
+    CompositorSnapshot, ControlChannel, GenieDoneEvent, KeybindsSignal, OsdEvent,
+    SharedStateReader, SharedStateWriter, ShmBlurSettings, ShmClientSummary, ShmCommand,
+    CMD_RING_LEN, CTL_ABI_VERSION, GENIE_DONE_RING_LEN, MAX_SHM_CLIENTS, OSD_EVENT_RING_LEN,
+    SHARED_STATE_ABI_VERSION,
+};
+pub use timer::{
+    global_scheduler, Deadline, EventTimerQueue, FramePacer, MonotonicInstant, PeriodicTimer,
+    TimerId, TimerScheduler,
 };
 pub use triple_buffer::{triple_buffer, TripleConsumer, TripleProducer};
 

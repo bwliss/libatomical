@@ -6,12 +6,20 @@ rust-version = "1.89"
 license = "MIT"
 authors = ["buwryy <hello@buwryy.net>"]
 repository = "https://git.buwryy.net/bwliss/libatomical"
-description = "Lock-free state, thread pool, and cross-process SHM synchronization for Bwliss and KitWM"
+description = "Lock-free state, thread pool, timer engine, logging, and cross-process SHM synchronization for Bwliss and KitWM"
 
 [lib]
 name = "atomical"
 path = "src/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
+[features]
+default = []
+tracing = ["dep:tracing", "dep:tracing-subscriber"]
+
 [dependencies]
 libc = "0.2"
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+
+[lints]

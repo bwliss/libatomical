@@ -49,6 +49,21 @@ uint32_t atomical_version(void);
  */
 const char *atomical_version_string(void);
 
+/**
+ * Returns `CLOCK_MONOTONIC` in nanoseconds.
+ */
+uint64_t atomical_monotonic_now_ns(void);
+
+/**
+ * Sets the global minimum log level (`0..=5`). Returns `0` on success, `-1` if invalid.
+ */
+int32_t atomical_log_set_level(uint32_t level);
+
+/**
+ * Writes one log message at `level` (`0..=5`). Returns `0` on success, `-1` on invalid input.
+ */
+int32_t atomical_log_write(uint32_t level, const char *message);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

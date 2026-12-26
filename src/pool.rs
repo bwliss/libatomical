@@ -1,9 +1,11 @@
-//! Bounded named worker pool with idle parking and keyed task coalescing.
+//! Bounded named worker pools, idle parking, keyed coalescing, and named thread launch.
 
 use std::collections::{HashSet, VecDeque};
 use std::hash::Hash;
+use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
 /// Configuration for [`WorkerPool`].
@@ -30,6 +32,7 @@ impl Default for WorkerPoolConfig {
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
 struct PoolInner {
+    name: String,
     state: Mutex<QueueState>,
     cv: Condvar,
     shutdown: AtomicBool,
@@ -54,6 +57,7 @@ impl WorkerPool {
     pub fn new(config: WorkerPoolConfig) -> Self {
         let count = config.threads.max(1);
         let inner = Arc::new(PoolInner {
+            name: config.name.clone(),
             state: Mutex::new(QueueState::default()),
             cv: Condvar::new(),
             shutdown: AtomicBool::new(false),
@@ -96,6 +100,19 @@ impl WorkerPool {
         let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.urgent.push_back(Box::new(f));
         self.inner.cv.notify_one();
+    }
+
+    /// Submits a job and returns a one-shot [`Receiver`] for its result.
+    pub fn submit_result<T, F>(&self, f: F) -> Receiver<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let (tx, rx) = mpsc::channel();
+        self.submit(move || {
+            let _ = tx.send(f());
+        });
+        rx
     }
 
     /// Submits a job keyed by `key`, dropping duplicate submissions while an
@@ -161,7 +178,11 @@ fn worker_loop(inner: Arc<PoolInner>) {
         let job = {
             let mut guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if let Some(job) = guard.urgent.pop_front().or_else(|| guard.normal.pop_front()) {
+                if let Some(job) = guard
+                    .urgent
+                    .pop_front()
+                    .or_else(|| guard.normal.pop_front())
+                {
                     break Some(job);
                 }
                 if inner.shutdown.load(Ordering::Acquire) {
@@ -174,9 +195,60 @@ fn worker_loop(inner: Arc<PoolInner>) {
             return;
         };
         inner.in_flight.fetch_add(1, Ordering::AcqRel);
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+            crate::logging::error(&format!(
+                "atomical: panic inside worker pool `{}`",
+                inner.name
+            ));
+        }
         inner.in_flight.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// Process-wide general worker pool sized to host parallelism (`2..=6` threads).
+#[must_use]
+pub fn global_pool() -> &'static WorkerPool {
+    static POOL: OnceLock<WorkerPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let cpus = thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(4)
+            .clamp(2, 6);
+        WorkerPool::new(WorkerPoolConfig {
+            name: "atomical-work".to_owned(),
+            threads: cpus,
+            max_queue: 512,
+        })
+    })
+}
+
+/// Process-wide I/O and subprocess pool (`4` threads) isolated from CPU jobs
+/// so blocking helper commands never stall thumbnails or layout work.
+#[must_use]
+pub fn io_pool() -> &'static WorkerPool {
+    static IO_POOL: OnceLock<WorkerPool> = OnceLock::new();
+    IO_POOL.get_or_init(|| {
+        WorkerPool::new(WorkerPoolConfig {
+            name: "atomical-io".to_owned(),
+            threads: 4,
+            max_queue: 512,
+        })
+    })
+}
+
+/// Spawns a dedicated named OS thread (for long-lived loops such as D-Bus,
+/// IPC, or stream readers) with panic logging through [`crate::logging::error`].
+pub fn spawn_named<F>(name: impl Into<String>, f: F) -> io::Result<JoinHandle<()>>
+where
+    F: FnOnce() + Send + 'static,
+{
+    let name = name.into();
+    let log_name = name.clone();
+    thread::Builder::new().name(name).spawn(move || {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
+            crate::logging::error(&format!("atomical: panic in thread `{log_name}`"));
+        }
+    })
 }
 
 /// Deduplicates bursty keyed work (e.g. brightness writes, layout probes) so
@@ -279,5 +351,11 @@ mod tests {
         }
         drop(pool);
         assert_eq!(last.load(Ordering::Acquire), 50);
+    }
+
+    #[test]
+    fn submit_result_delivers_value() {
+        let rx = global_pool().submit_result(|| 42u32);
+        assert_eq!(rx.recv().ok(), Some(42));
     }
 }

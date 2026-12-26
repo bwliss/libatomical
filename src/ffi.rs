@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! Minimal C ABI version shim for `libatomical.so`.
+//! Minimal C ABI shim for `libatomical.so` (version, monotonic clock, logging).
 
-use std::ffi::c_char;
+use std::ffi::{c_char, CStr};
 
 /// ABI revision for the C shim.
 pub const ATOMICAL_ABI_VERSION: u32 = 1;
@@ -32,6 +32,41 @@ pub const ATOMICAL_LIBRARY_ENV: &str = "BWLISS_ATOMICAL_LIBRARY";
 #[no_mangle]
 pub extern "C" fn atomical_version_string() -> *const c_char {
     VERSION_CSTR.as_ptr().cast()
+}
+
+/// Returns `CLOCK_MONOTONIC` in nanoseconds.
+#[no_mangle]
+pub extern "C" fn atomical_monotonic_now_ns() -> u64 {
+    crate::idle::monotonic_now_ns()
+}
+
+/// Sets the global minimum log level (`0..=5`). Returns `0` on success, `-1` if invalid.
+#[no_mangle]
+pub extern "C" fn atomical_log_set_level(level: u32) -> i32 {
+    match crate::logging::Level::from_u32(level) {
+        Some(lvl) => {
+            crate::logging::set_level(lvl);
+            0
+        }
+        None => -1,
+    }
+}
+
+/// Writes one log message at `level` (`0..=5`). Returns `0` on success, `-1` on invalid input.
+///
+/// # Safety
+/// `message` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn atomical_log_write(level: u32, message: *const c_char) -> i32 {
+    let Some(lvl) = crate::logging::Level::from_u32(level) else {
+        return -1;
+    };
+    if message.is_null() {
+        return -1;
+    }
+    let text = unsafe { CStr::from_ptr(message) }.to_string_lossy();
+    crate::logging::write(lvl, &text);
+    0
 }
 
 /// Loads `libatomical.so` from `BWLISS_ATOMICAL_LIBRARY` or
