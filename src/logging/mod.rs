@@ -1,7 +1,4 @@
-//! Leveled logging
-//!
-//! Sinks are swappable, the level filter is global, and an optional process
-//! session log mirrors every filtered line plain to disk.
+//! Leveled logging Sinks are swappable, the level filter is.
 
 pub mod session;
 pub mod sink;
@@ -15,25 +12,24 @@ pub use sink::{LogSink, MemorySink, NullSink, StderrSink};
 use std::sync::{OnceLock, RwLock};
 use time::timestamp_now;
 
-/// Log levels, ordered quiet to loud.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
-    /// Pure diagnostics, off by default.
+
     Diag,
-    /// Normal production messages, versions, startup state.
+
     Prod,
-    /// A warning that changes nothing.
+
     WarnI,
-    /// A warning that may degrade functionality, for fallbacks.
+
     WarnII,
-    /// An error.
+
     Error,
-    /// Fatal: logs, then panics.
+
     Fatal,
 }
 
 impl Level {
-    /// All levels in quiet-to-loud order.
+
     pub const ALL: [Self; 6] = [
         Self::Diag,
         Self::Prod,
@@ -43,7 +39,6 @@ impl Level {
         Self::Fatal,
     ];
 
-    /// Numeric form (`Diag` is 0).
     #[must_use]
     pub const fn as_u32(self) -> u32 {
         match self {
@@ -56,13 +51,11 @@ impl Level {
         }
     }
 
-    /// Numeric form, `None` outside `0..6`.
     #[must_use]
     pub fn from_u32(value: u32) -> Option<Self> {
         Self::ALL.get(usize::try_from(value).ok()?).copied()
     }
 
-    /// Parses by display name or variant name, case-insensitive.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
@@ -91,7 +84,6 @@ impl std::fmt::Display for Level {
     }
 }
 
-/// Formats one log line: `HH:MM:SS.mmm <level> - <message>`.
 #[must_use]
 pub fn format_line(level: Level, message: &str) -> String {
     format!("{} {level} - {message}", timestamp_now())
@@ -142,7 +134,6 @@ fn state() -> &'static RwLock<State> {
     })
 }
 
-/// Current minimum log level.
 #[must_use]
 pub fn level() -> Level {
     state()
@@ -151,7 +142,6 @@ pub fn level() -> Level {
         .min_level
 }
 
-/// Sets the global minimum log level.
 pub fn set_level(level: Level) {
     state()
         .write()
@@ -159,7 +149,6 @@ pub fn set_level(level: Level) {
         .min_level = level;
 }
 
-/// Installs a log sink, replacing the current one.
 pub fn set_sink(sink: Box<dyn LogSink>) {
     state()
         .write()
@@ -167,7 +156,6 @@ pub fn set_sink(sink: Box<dyn LogSink>) {
         .sink = sink;
 }
 
-/// Emits one message if `level` passes the global filter.
 pub fn write(level: Level, message: &str) {
     let state = state()
         .read()
@@ -178,41 +166,31 @@ pub fn write(level: Level, message: &str) {
     }
 }
 
-/// Emits a diagnostic (`dbug`) message.
 pub fn diag(message: &str) {
     write(Level::Diag, message);
 }
 
-/// Emits a normal production (`info`) message.
 pub fn prod(message: &str) {
     write(Level::Prod, message);
 }
 
-/// Emits a non-degrading warning (`warn`) message.
 pub fn warn_i(message: &str) {
     write(Level::WarnI, message);
 }
 
-/// Emits a fallback/degraded-functionality warning (`sry!`) message.
 pub fn warn_ii(message: &str) {
     write(Level::WarnII, message);
 }
 
-/// Emits an error (`err!`) message.
 pub fn error(message: &str) {
     write(Level::Error, message);
 }
 
-/// Emits a fatal (`fatal`) message, then panics.
-///
-/// # Panics
-/// Always panics after logging.
 pub fn fatal(message: &str) -> ! {
     write(Level::Fatal, message);
     panic!("{message}");
 }
 
-/// Shorthand for [`diag`] using `format!` syntax.
 #[macro_export]
 macro_rules! log_diag {
     ($($arg:tt)*) => {
@@ -220,7 +198,6 @@ macro_rules! log_diag {
     };
 }
 
-/// Shorthand for [`prod`] (`info`) using `format!` syntax.
 #[macro_export]
 macro_rules! log_prod {
     ($($arg:tt)*) => {
@@ -228,7 +205,6 @@ macro_rules! log_prod {
     };
 }
 
-/// Shorthand for [`warn_i`] (`warn`) using `format!` syntax.
 #[macro_export]
 macro_rules! log_warn_i {
     ($($arg:tt)*) => {
@@ -236,7 +212,6 @@ macro_rules! log_warn_i {
     };
 }
 
-/// Shorthand for [`warn_ii`] (`sry!`) using `format!` syntax.
 #[macro_export]
 macro_rules! log_warn_ii {
     ($($arg:tt)*) => {
@@ -244,7 +219,6 @@ macro_rules! log_warn_ii {
     };
 }
 
-/// Shorthand for [`error`] (`err!`) using `format!` syntax.
 #[macro_export]
 macro_rules! log_error {
     ($($arg:tt)*) => {
@@ -252,7 +226,6 @@ macro_rules! log_error {
     };
 }
 
-/// Shorthand for [`fatal`] (`fatal`) using `format!` syntax.
 #[macro_export]
 macro_rules! log_fatal {
     ($($arg:tt)*) => {

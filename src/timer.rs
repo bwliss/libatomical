@@ -1,7 +1,4 @@
-//! Monotonic timer wheel, deadlines, periodic polls, and frame pacing.
-//!
-//! All timing is driven by `CLOCK_MONOTONIC` via [`crate::idle::monotonic_now_ns`]
-//! so timers never jump backwards or stall across wall-clock adjustments.
+//! Monotonic timer wheel, deadlines, periodic polls, and frame.
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -13,47 +10,41 @@ use std::time::Duration;
 use crate::idle::monotonic_now_ns;
 use crate::pool::{global_pool, WorkerPool};
 
-/// Monotonic timestamp in nanoseconds (`CLOCK_MONOTONIC`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MonotonicInstant(u64);
 
 impl MonotonicInstant {
-    /// Samples `CLOCK_MONOTONIC`.
+
     #[inline]
     #[must_use]
     pub fn now() -> Self {
         Self(monotonic_now_ns())
     }
 
-    /// Wraps a raw nanosecond timestamp.
     #[inline]
     #[must_use]
     pub const fn from_ns(ns: u64) -> Self {
         Self(ns)
     }
 
-    /// Raw nanosecond timestamp.
     #[inline]
     #[must_use]
     pub const fn as_ns(self) -> u64 {
         self.0
     }
 
-    /// Duration elapsed since `earlier`, saturating at zero.
     #[inline]
     #[must_use]
     pub const fn saturating_duration_since(self, earlier: Self) -> Duration {
         Duration::from_nanos(self.0.saturating_sub(earlier.0))
     }
 
-    /// Elapsed time since `self` relative to `CLOCK_MONOTONIC` now.
     #[inline]
     #[must_use]
     pub fn elapsed(self) -> Duration {
         Self::now().saturating_duration_since(self)
     }
 
-    /// Advances `self` by `duration`, saturating at `u64::MAX`.
     #[inline]
     #[must_use]
     pub fn add_duration(self, duration: Duration) -> Self {
@@ -62,21 +53,19 @@ impl MonotonicInstant {
     }
 }
 
-/// Lightweight monotonic deadline for timeouts, arming windows, and delays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Deadline {
     expires_at: MonotonicInstant,
 }
 
 impl Deadline {
-    /// Creates a deadline expiring `duration` from now.
+
     #[inline]
     #[must_use]
     pub fn after(duration: Duration) -> Self {
         Self::after_from(MonotonicInstant::now(), duration)
     }
 
-    /// Creates a deadline expiring `duration` after `origin`.
     #[inline]
     #[must_use]
     pub fn after_from(origin: MonotonicInstant, duration: Duration) -> Self {
@@ -85,7 +74,6 @@ impl Deadline {
         }
     }
 
-    /// Creates a deadline expiring at `instant`.
     #[inline]
     #[must_use]
     pub const fn at(instant: MonotonicInstant) -> Self {
@@ -94,49 +82,42 @@ impl Deadline {
         }
     }
 
-    /// Returns the monotonic expiration instant.
     #[inline]
     #[must_use]
     pub const fn expires_at(self) -> MonotonicInstant {
         self.expires_at
     }
 
-    /// Whether the deadline has expired at `now`.
     #[inline]
     #[must_use]
     pub const fn expired_at(self, now: MonotonicInstant) -> bool {
         now.0 >= self.expires_at.0
     }
 
-    /// Whether the deadline has expired now.
     #[inline]
     #[must_use]
     pub fn expired(self) -> bool {
         self.expired_at(MonotonicInstant::now())
     }
 
-    /// Remaining time until expiry at `now` (`Duration::ZERO` if expired).
     #[inline]
     #[must_use]
     pub const fn remaining_at(self, now: MonotonicInstant) -> Duration {
         self.expires_at.saturating_duration_since(now)
     }
 
-    /// Remaining time until expiry now.
     #[inline]
     #[must_use]
     pub fn remaining(self) -> Duration {
         self.remaining_at(MonotonicInstant::now())
     }
 
-    /// Resets the deadline to expire `duration` from now.
     #[inline]
     pub fn reset(&mut self, duration: Duration) {
         self.expires_at = MonotonicInstant::now().add_duration(duration);
     }
 }
 
-/// Monotonic periodic poll timer (replaces ad-hoc `last_at.elapsed() >= interval`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeriodicTimer {
     interval: Duration,
@@ -144,7 +125,7 @@ pub struct PeriodicTimer {
 }
 
 impl PeriodicTimer {
-    /// Creates a timer that first fires after `interval`.
+
     #[inline]
     #[must_use]
     pub fn every(interval: Duration) -> Self {
@@ -155,7 +136,6 @@ impl PeriodicTimer {
         }
     }
 
-    /// Creates a timer that is immediately ready on the first [`poll`](Self::poll).
     #[inline]
     #[must_use]
     pub fn every_ready(interval: Duration) -> Self {
@@ -165,7 +145,6 @@ impl PeriodicTimer {
         }
     }
 
-    /// Returns `true` if due at `now`, advancing the next fire instant.
     #[inline]
     pub fn poll_at(&mut self, now: MonotonicInstant) -> bool {
         if now.0 < self.next_at.0 {
@@ -175,46 +154,39 @@ impl PeriodicTimer {
         true
     }
 
-    /// Returns `true` if due right now, advancing the next fire instant.
     #[inline]
     pub fn poll(&mut self) -> bool {
         self.poll_at(MonotonicInstant::now())
     }
 
-    /// Time remaining until the next fire at `now`.
     #[inline]
     #[must_use]
     pub const fn remaining_at(&self, now: MonotonicInstant) -> Duration {
         self.next_at.saturating_duration_since(now)
     }
 
-    /// Time remaining until the next fire right now.
     #[inline]
     #[must_use]
     pub fn remaining(&self) -> Duration {
         self.remaining_at(MonotonicInstant::now())
     }
 
-    /// Resets the next fire to `interval` from now.
     #[inline]
     pub fn reset(&mut self) {
         self.next_at = MonotonicInstant::now().add_duration(self.interval);
     }
 
-    /// Forces the timer to fire on the very next poll.
     #[inline]
     pub fn fire_now(&mut self) {
         self.next_at = MonotonicInstant::from_ns(0);
     }
 
-    /// Updates the cadence and reschedules from now.
     #[inline]
     pub fn set_interval(&mut self, interval: Duration) {
         self.interval = interval;
         self.reset();
     }
 
-    /// Configured cadence.
     #[inline]
     #[must_use]
     pub const fn interval(&self) -> Duration {
@@ -222,7 +194,6 @@ impl PeriodicTimer {
     }
 }
 
-/// Monotonic frame pacer for smooth render/animation loops.
 #[derive(Clone, Copy, Debug)]
 pub struct FramePacer {
     interval: Duration,
@@ -231,7 +202,7 @@ pub struct FramePacer {
 }
 
 impl FramePacer {
-    /// Creates a pacer targeting `interval` between frames.
+
     #[must_use]
     pub fn new(interval: Duration) -> Self {
         let now = MonotonicInstant::now();
@@ -242,14 +213,12 @@ impl FramePacer {
         }
     }
 
-    /// Creates a pacer targeting `fps` frames per second.
     #[must_use]
     pub fn fps(fps: u32) -> Self {
         let hz = u64::from(fps.max(1));
         Self::new(Duration::from_nanos(1_000_000_000 / hz))
     }
 
-    /// Recommended wait duration for an event loop before the next tick.
     #[must_use]
     pub fn next_wait(&self, active: bool, idle_wait: Duration) -> Duration {
         if !active {
@@ -261,8 +230,6 @@ impl FramePacer {
             .max(Duration::from_millis(1))
     }
 
-    /// If a frame is due, advances `last_tick` and `next_frame` and returns
-    /// clamped delta seconds (`0.0001..=max_dt`).
     pub fn step_dt(&mut self, max_dt: f32) -> Option<f32> {
         let now = MonotonicInstant::now();
         if now.0 < self.next_frame.0 {
@@ -277,24 +244,21 @@ impl FramePacer {
         Some(dt)
     }
 
-    /// Marks the next frame immediately due.
     pub fn force_ready(&mut self) {
         self.next_frame = MonotonicInstant::now();
     }
 
-    /// Target frame interval.
     #[must_use]
     pub const fn interval(&self) -> Duration {
         self.interval
     }
 }
 
-/// Opaque handle returned when scheduling a timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TimerId(u64);
 
 impl TimerId {
-    /// Raw numeric identifier.
+
     #[must_use]
     pub const fn as_u64(self) -> u64 {
         self.0
@@ -307,8 +271,6 @@ fn alloc_timer_id() -> TimerId {
     TimerId(NEXT_TIMER_ID.fetch_add(1, AtomicOrdering::Relaxed))
 }
 
-/// Non-blocking monotonic timer queue polled from a single-threaded event loop
-/// (e.g. Wayland/calloop main loop) without spawning extra threads.
 pub struct EventTimerQueue<T> {
     heap: BinaryHeap<Reverse<QueueEntry>>,
     entries: HashMap<TimerId, QueuePayload<T>>,
@@ -355,7 +317,7 @@ impl<T> Default for EventTimerQueue<T> {
 }
 
 impl<T> EventTimerQueue<T> {
-    /// Creates an empty timer queue.
+
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -365,13 +327,10 @@ impl<T> EventTimerQueue<T> {
         }
     }
 
-    /// Schedules a one-shot timer firing `delay` from now.
     pub fn schedule_after(&mut self, delay: Duration, payload: T) -> TimerId {
         self.schedule_inner(MonotonicInstant::now().add_duration(delay), None, None, payload)
     }
 
-    /// Schedules a keyed one-shot timer, replacing any earlier pending timer
-    /// with the same `key` (debounce semantics).
     pub fn schedule_keyed(
         &mut self,
         key: impl Into<String>,
@@ -392,7 +351,6 @@ impl<T> EventTimerQueue<T> {
         id
     }
 
-    /// Schedules a repeating timer every `interval`.
     pub fn schedule_every(&mut self, interval: Duration, payload: T) -> TimerId
     where
         T: Clone,
@@ -429,7 +387,6 @@ impl<T> EventTimerQueue<T> {
         id
     }
 
-    /// Cancels a scheduled timer by handle.
     pub fn cancel(&mut self, id: TimerId) -> bool {
         if let Some(entry) = self.entries.remove(&id) {
             if let Some(key) = entry.key {
@@ -443,7 +400,6 @@ impl<T> EventTimerQueue<T> {
         }
     }
 
-    /// Cancels a scheduled timer by key.
     pub fn cancel_key(&mut self, key: &str) -> bool {
         if let Some(id) = self.keyed.remove(key) {
             self.entries.remove(&id).is_some()
@@ -452,19 +408,16 @@ impl<T> EventTimerQueue<T> {
         }
     }
 
-    /// Number of active pending timers.
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// Whether no timers are pending.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// Duration until the earliest pending timer fires (`None` if empty).
     #[must_use]
     pub fn next_wait(&mut self) -> Option<Duration> {
         let now = MonotonicInstant::now();
@@ -478,7 +431,6 @@ impl<T> EventTimerQueue<T> {
         None
     }
 
-    /// Drains all due timers in firing order. Repeating timers are re-armed.
     pub fn drain_ready(&mut self) -> Vec<T>
     where
         T: Clone,
@@ -568,21 +520,18 @@ struct SchedulerInner {
     pool: Option<&'static WorkerPool>,
 }
 
-/// Single-thread monotonic timer wheel that sleeps with 0% CPU until the
-/// earliest deadline and dispatches callbacks onto a [`WorkerPool`].
 pub struct TimerScheduler {
     inner: Arc<SchedulerInner>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl TimerScheduler {
-    /// Creates a timer scheduler backed by the process-wide [`global_pool`].
+
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self::create(name.into(), Some(global_pool()))
     }
 
-    /// Creates a timer scheduler executing callbacks inline on the timer thread.
     #[must_use]
     pub fn inline(name: impl Into<String>) -> Self {
         Self::create(name.into(), None)
@@ -606,7 +555,6 @@ impl TimerScheduler {
         }
     }
 
-    /// Schedules a one-shot callback `delay` from now.
     pub fn schedule_after<F>(&self, delay: Duration, f: F) -> TimerId
     where
         F: FnOnce() + Send + 'static,
@@ -618,7 +566,6 @@ impl TimerScheduler {
         )
     }
 
-    /// Schedules a repeating callback every `interval`.
     pub fn schedule_every<F>(&self, interval: Duration, f: F) -> TimerId
     where
         F: Fn() + Send + Sync + 'static,
@@ -634,8 +581,6 @@ impl TimerScheduler {
         )
     }
 
-    /// Schedules a keyed one-shot callback, cancelling any earlier pending
-    /// callback under the same `key`.
     pub fn debounce<F>(&self, key: impl Into<String>, delay: Duration, f: F) -> TimerId
     where
         F: FnOnce() + Send + 'static,
@@ -673,7 +618,6 @@ impl TimerScheduler {
         id
     }
 
-    /// Cancels a timer by handle.
     pub fn cancel(&self, id: TimerId) -> bool {
         let mut guard = self
             .inner
@@ -683,7 +627,6 @@ impl TimerScheduler {
         guard.cancelled.insert(id)
     }
 
-    /// Cancels a keyed timer.
     pub fn cancel_key(&self, key: &str) -> bool {
         let mut guard = self
             .inner
@@ -698,7 +641,6 @@ impl TimerScheduler {
         }
     }
 
-    /// Number of queued (non-cancelled) timers.
     #[must_use]
     pub fn pending_count(&self) -> usize {
         let guard = self
@@ -808,7 +750,6 @@ fn scheduler_loop(inner: Arc<SchedulerInner>) {
     }
 }
 
-/// Process-wide lazy monotonic timer scheduler backed by [`global_pool`].
 #[must_use]
 pub fn global_scheduler() -> &'static TimerScheduler {
     static SCHEDULER: OnceLock<TimerScheduler> = OnceLock::new();

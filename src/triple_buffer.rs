@@ -1,5 +1,4 @@
-//! Wait-free single-producer / single-consumer triple buffer for render-logic
-//! frame snapshot handoff.
+//! Wait-free single-producer / single-consumer triple buffer for.
 
 use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -12,7 +11,7 @@ const DIRTY_BIT: u8 = 0b0100;
 
 struct Shared<T> {
     slots: [CachePadded<UnsafeCell<T>>; 3],
-    // Packed middle-buffer slot index (bits 0..=1) plus dirty flag (bit 2).
+
     mid: CachePadded<AtomicU8>,
     generation: CachePadded<AtomicU64>,
 }
@@ -20,20 +19,17 @@ struct Shared<T> {
 unsafe impl<T: Send> Send for Shared<T> {}
 unsafe impl<T: Send> Sync for Shared<T> {}
 
-/// Writer half of a triple buffer (logic thread).
 pub struct TripleProducer<T> {
     shared: Arc<Shared<T>>,
     back: u8,
 }
 
-/// Reader half of a triple buffer (render thread).
 pub struct TripleConsumer<T> {
     shared: Arc<Shared<T>>,
     front: u8,
     seen_generation: u64,
 }
 
-/// Creates a wait-free SPSC triple buffer seeded with three copies of `initial`.
 pub fn triple_buffer<T: Clone>(initial: T) -> (TripleProducer<T>, TripleConsumer<T>) {
     let shared = Arc::new(Shared {
         slots: [
@@ -58,20 +54,18 @@ pub fn triple_buffer<T: Clone>(initial: T) -> (TripleProducer<T>, TripleConsumer
 }
 
 impl<T> TripleProducer<T> {
-    /// Mutable access to the private back buffer owned exclusively by the producer.
+
     #[inline]
     pub fn back_mut(&mut self) -> &mut T {
         unsafe { &mut *self.shared.slots[usize::from(self.back)].0.get() }
     }
 
-    /// Writes `value` into the back buffer and publishes it immediately.
     #[inline]
     pub fn publish(&mut self, value: T) -> u64 {
         *self.back_mut() = value;
         self.swap()
     }
 
-    /// Publishes whatever was written into [`Self::back_mut`] without blocking.
     #[inline]
     pub fn swap(&mut self) -> u64 {
         let gen = self.shared.generation.0.fetch_add(1, Ordering::Relaxed) + 1;
@@ -86,13 +80,12 @@ impl<T> TripleProducer<T> {
 }
 
 impl<T> TripleConsumer<T> {
-    /// Returns true if the producer published a newer snapshot since the last pull.
+
     #[inline]
     pub fn has_update(&self) -> bool {
         (self.shared.mid.0.load(Ordering::Acquire) & DIRTY_BIT) != 0
     }
 
-    /// Pulls the latest snapshot if one was published; returns whether a swap occurred.
     #[inline]
     pub fn pull(&mut self) -> bool {
         let mid = self.shared.mid.0.load(Ordering::Relaxed);
@@ -105,13 +98,11 @@ impl<T> TripleConsumer<T> {
         true
     }
 
-    /// Shared reference to the currently owned front snapshot.
     #[inline]
     pub fn front(&self) -> &T {
         unsafe { &*self.shared.slots[usize::from(self.front)].0.get() }
     }
 
-    /// Generation of the most recently pulled snapshot.
     #[inline]
     pub fn generation(&self) -> u64 {
         self.seen_generation

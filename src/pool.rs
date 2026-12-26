@@ -1,4 +1,4 @@
-//! Bounded named worker pools, idle parking, keyed coalescing, and named thread launch.
+//! Bounded named worker pools, idle parking, keyed coalescing, and.
 
 use std::collections::{HashSet, VecDeque};
 use std::hash::Hash;
@@ -8,14 +8,13 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
-/// Configuration for [`WorkerPool`].
 #[derive(Clone, Debug)]
 pub struct WorkerPoolConfig {
-    /// Prefix used for OS thread names (shown in `ps` / `perf`).
+
     pub name: String,
-    /// Number of worker threads.
+
     pub threads: usize,
-    /// Soft queue capacity before coalesced submissions are prioritized.
+
     pub max_queue: usize,
 }
 
@@ -46,14 +45,13 @@ struct QueueState {
     active_keys: HashSet<String>,
 }
 
-/// Bounded thread pool that parks cleanly when idle (0% CPU) and joins on drop.
 pub struct WorkerPool {
     inner: Arc<PoolInner>,
     workers: Vec<JoinHandle<()>>,
 }
 
 impl WorkerPool {
-    /// Spawns a pool using `config`.
+
     pub fn new(config: WorkerPoolConfig) -> Self {
         let count = config.threads.max(1);
         let inner = Arc::new(PoolInner {
@@ -76,7 +74,6 @@ impl WorkerPool {
         Self { inner, workers }
     }
 
-    /// Submits a normal-priority job.
     pub fn submit<F>(&self, f: F)
     where
         F: FnOnce() + Send + 'static,
@@ -89,7 +86,6 @@ impl WorkerPool {
         self.inner.cv.notify_one();
     }
 
-    /// Submits an urgent-priority job (popped before queued normal work).
     pub fn submit_urgent<F>(&self, f: F)
     where
         F: FnOnce() + Send + 'static,
@@ -102,7 +98,6 @@ impl WorkerPool {
         self.inner.cv.notify_one();
     }
 
-    /// Submits a job and returns a one-shot [`Receiver`] for its result.
     pub fn submit_result<T, F>(&self, f: F) -> Receiver<T>
     where
         T: Send + 'static,
@@ -115,10 +110,6 @@ impl WorkerPool {
         rx
     }
 
-    /// Submits a job keyed by `key`, dropping duplicate submissions while an
-    /// earlier job with the same key is still queued or running.
-    ///
-    /// Returns `true` when the job was accepted.
     pub fn submit_coalesced<F>(&self, key: impl Into<String>, urgent: bool, f: F) -> bool
     where
         F: FnOnce() + Send + 'static,
@@ -146,18 +137,15 @@ impl WorkerPool {
         true
     }
 
-    /// Number of currently executing jobs.
     pub fn in_flight(&self) -> usize {
         self.inner.in_flight.load(Ordering::Acquire)
     }
 
-    /// Number of queued jobs awaiting a worker.
     pub fn queued(&self) -> usize {
         let g = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         g.urgent.len() + g.normal.len()
     }
 
-    /// Number of live worker threads.
     pub fn thread_count(&self) -> usize {
         self.workers.len()
     }
@@ -205,7 +193,6 @@ fn worker_loop(inner: Arc<PoolInner>) {
     }
 }
 
-/// Process-wide general worker pool sized to host parallelism (`2..=6` threads).
 #[must_use]
 pub fn global_pool() -> &'static WorkerPool {
     static POOL: OnceLock<WorkerPool> = OnceLock::new();
@@ -222,8 +209,6 @@ pub fn global_pool() -> &'static WorkerPool {
     })
 }
 
-/// Process-wide I/O and subprocess pool (`4` threads) isolated from CPU jobs
-/// so blocking helper commands never stall thumbnails or layout work.
 #[must_use]
 pub fn io_pool() -> &'static WorkerPool {
     static IO_POOL: OnceLock<WorkerPool> = OnceLock::new();
@@ -236,8 +221,6 @@ pub fn io_pool() -> &'static WorkerPool {
     })
 }
 
-/// Spawns a dedicated named OS thread (for long-lived loops such as D-Bus,
-/// IPC, or stream readers) with panic logging through [`crate::logging::error`].
 pub fn spawn_named<F>(name: impl Into<String>, f: F) -> io::Result<JoinHandle<()>>
 where
     F: FnOnce() + Send + 'static,
@@ -251,8 +234,6 @@ where
     })
 }
 
-/// Deduplicates bursty keyed work (e.g. brightness writes, layout probes) so
-/// only the latest value per key runs on a shared [`WorkerPool`].
 pub struct KeyedCoalescer<K: Eq + Hash + Clone + Send + 'static, V: Send + 'static> {
     pending: Arc<Mutex<std::collections::HashMap<K, Option<V>>>>,
 }
@@ -264,16 +245,13 @@ impl<K: Eq + Hash + Clone + Send + 'static, V: Send + 'static> Default for Keyed
 }
 
 impl<K: Eq + Hash + Clone + Send + 'static, V: Send + 'static> KeyedCoalescer<K, V> {
-    /// Creates an empty coalescer.
+
     pub fn new() -> Self {
         Self {
             pending: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 
-    /// Stores `value` for `key` and schedules `run(key, value)` on `pool`.
-    /// If a runner is already active for `key`, it drains the newest value
-    /// before exiting rather than spawning a second task.
     pub fn push<F>(&self, pool: &WorkerPool, key: K, value: V, run: F)
     where
         F: Fn(K, V) + Send + Sync + 'static,
@@ -284,7 +262,7 @@ impl<K: Eq + Hash + Clone + Send + 'static, V: Send + 'static> KeyedCoalescer<K,
                 *slot = Some(value);
                 return;
             }
-            // Present with `None` means a worker owns the active run for this key.
+
             map.insert(key.clone(), None);
         }
         let pending = Arc::clone(&self.pending);

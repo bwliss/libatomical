@@ -1,6 +1,5 @@
-//! Local-time `HH:MM:SS.mmm` timestamps for log lines.
+//! Local-time `HH:MM:SS.
 
-/// Returns the current local wall-clock time as `HH:MM:SS.mmm`.
 #[must_use]
 pub fn timestamp_now() -> String {
     let Ok(dur) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {

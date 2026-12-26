@@ -1,11 +1,10 @@
-//! Cache-line padded single-writer, many-reader seqlock for `Copy` payloads.
+//! Cache-line padded single-writer, many-reader seqlock for `Copy`.
 
 use std::cell::UnsafeCell;
 use std::ops::{Deref, DerefMut};
 use std::ptr;
 use std::sync::atomic::{fence, AtomicU64, Ordering};
 
-/// Aligns a value to a 64-byte cache line to avoid false sharing.
 #[repr(C, align(64))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CachePadded<T>(pub T);
@@ -26,10 +25,6 @@ impl<T> DerefMut for CachePadded<T> {
     }
 }
 
-/// Lock-free single-writer / many-reader snapshot cell for small `Copy` types.
-///
-/// Readers never block and never allocate; if a write overlaps a read, the
-/// reader spins until it observes a consistent even sequence number.
 #[repr(C)]
 pub struct SeqLock<T: Copy> {
     seq: CachePadded<AtomicU64>,
@@ -40,7 +35,7 @@ unsafe impl<T: Copy + Send> Send for SeqLock<T> {}
 unsafe impl<T: Copy + Send> Sync for SeqLock<T> {}
 
 impl<T: Copy> SeqLock<T> {
-    /// Creates a new seqlock initialized with `initial`.
+
     #[inline]
     pub const fn new(initial: T) -> Self {
         Self {
@@ -49,10 +44,6 @@ impl<T: Copy> SeqLock<T> {
         }
     }
 
-    /// Publishes a new snapshot.
-    ///
-    /// # Safety contract
-    /// Callers must serialize concurrent writers externally (single writer).
     #[inline]
     pub fn write(&self, value: T) {
         let s = self.seq.0.load(Ordering::Relaxed);
@@ -64,7 +55,6 @@ impl<T: Copy> SeqLock<T> {
         self.seq.0.store(s.wrapping_add(2), Ordering::Release);
     }
 
-    /// Updates the snapshot in place from the current value (single writer).
     #[inline]
     pub fn update<F: FnOnce(&mut T)>(&self, f: F) {
         let s = self.seq.0.load(Ordering::Relaxed);
@@ -78,7 +68,6 @@ impl<T: Copy> SeqLock<T> {
         self.seq.0.store(s.wrapping_add(2), Ordering::Release);
     }
 
-    /// Reads a consistent snapshot without taking a lock.
     #[inline]
     pub fn read(&self) -> T {
         loop {
@@ -97,7 +86,6 @@ impl<T: Copy> SeqLock<T> {
         }
     }
 
-    /// Reads the snapshot along with its monotonic even version number.
     #[inline]
     pub fn read_versioned(&self) -> (u64, T) {
         loop {
@@ -116,13 +104,11 @@ impl<T: Copy> SeqLock<T> {
         }
     }
 
-    /// Current publication version without copying `T`.
     #[inline]
     pub fn version(&self) -> u64 {
         self.seq.0.load(Ordering::Acquire) >> 1
     }
 
-    /// Reads a new snapshot only if its version differs from `last_version`.
     #[inline]
     pub fn read_if_newer(&self, last_version: u64) -> Option<(u64, T)> {
         if self.version() == last_version {

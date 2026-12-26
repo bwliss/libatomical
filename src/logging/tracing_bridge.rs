@@ -1,4 +1,4 @@
-//! `tracing` subscriber layer routing events into aquaFX-formatted logging.
+//! `tracing` subscriber layer routing events into aquaFX-formatted.
 
 use std::fmt::Write as _;
 
@@ -75,8 +75,6 @@ impl Visit for FieldCollector {
     }
 }
 
-/// `tracing_subscriber::Layer` that emits every event through
-/// [`crate::logging::write`].
 pub struct AquaTracingLayer;
 
 impl<S: Subscriber> Layer<S> for AquaTracingLayer {
@@ -106,11 +104,6 @@ impl<S: Subscriber> Layer<S> for AquaTracingLayer {
     }
 }
 
-/// Installs the global `tracing` subscriber using [`AquaTracingLayer`] and an
-/// `EnvFilter` seeded from `RUST_LOG` or `default_filter`.
-///
-/// Lowers [`crate::logging::set_level`] to [`Level::Diag`] when the filter
-/// allows debug/trace output so `EnvFilter` remains the single authority.
 pub fn init_tracing(default_filter: &str) {
     let filter_spec = std::env::var("RUST_LOG").unwrap_or_else(|_| default_filter.to_owned());
     let lower = filter_spec.to_ascii_lowercase();

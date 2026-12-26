@@ -4,13 +4,11 @@ use super::time::timestamp_now;
 use super::{format_line, Level};
 use std::sync::Mutex;
 
-/// A destination for formatted log lines.
 pub trait LogSink: Send + Sync {
-    /// Writes one log message at `level`.
+
     fn write(&self, level: Level, message: &str);
 }
 
-/// Sink to stderr with aquaFX TTY colourising.
 pub struct StderrSink;
 
 fn ansi_code(level: Level) -> &'static str {
@@ -41,27 +39,24 @@ impl LogSink for StderrSink {
     }
 }
 
-/// Sink that discards every log line.
 pub struct NullSink;
 
 impl LogSink for NullSink {
     fn write(&self, _level: Level, _message: &str) {}
 }
 
-/// Sink retaining formatted plain lines in memory for tests and inspectors.
 #[derive(Default)]
 pub struct MemorySink {
     lines: Mutex<Vec<String>>,
 }
 
 impl MemorySink {
-    /// Creates an empty memory sink.
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Returns a snapshot of lines written so far.
     #[must_use]
     pub fn lines(&self) -> Vec<String> {
         self.lines

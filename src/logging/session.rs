@@ -10,20 +10,16 @@ struct SessionFile {
     file: std::fs::File,
 }
 
-/// Process-wide session log file; every line passing the filter is mirrored
-/// plain to disk once opened.
 pub struct SessionLog {
     state: Mutex<Option<SessionFile>>,
 }
 
-/// Global session log singleton.
 pub static SESSION_LOG: SessionLog = SessionLog {
     state: Mutex::new(None),
 };
 
 impl SessionLog {
-    /// Opens (creating or truncating) the session log file at `path`.
-    /// Reopening replaces the current file.
+
     pub fn open(&self, path: impl AsRef<Path>) -> std::io::Result<()> {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
@@ -68,7 +64,6 @@ impl SessionLog {
         Ok(())
     }
 
-    /// Closes the session log file, if open.
     pub fn close(&self) {
         let mut slot = self
             .state
@@ -83,7 +78,6 @@ impl SessionLog {
         }
     }
 
-    /// Whether a session log file is currently open.
     #[must_use]
     pub fn is_open(&self) -> bool {
         self.state
@@ -92,7 +86,6 @@ impl SessionLog {
             .is_some()
     }
 
-    /// Path of the open session log file, if any.
     #[must_use]
     pub fn path(&self) -> Option<PathBuf> {
         self.state

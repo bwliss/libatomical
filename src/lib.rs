@@ -1,6 +1,4 @@
-//! Lock-free state handoff, coalescing worker pools, monotonic timers,
-//! aquaFX-style logging, deadline-driven idle tracking, and cross-process
-//! shared-memory state for Bwliss and KitWM.
+//! Lock-free state handoff, coalescing worker pools, monotonic.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
@@ -31,8 +29,6 @@ pub use timer::{
 };
 pub use triple_buffer::{triple_buffer, TripleConsumer, TripleProducer};
 
-/// Crate version encoded as `major << 16 | minor << 8 | patch`.
 pub const VERSION: u32 = (0 << 16) | (1 << 8) | 0;
 
-/// Human-readable crate version.
 pub const VERSION_STR: &str = env!("CARGO_PKG_VERSION");
