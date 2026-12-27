@@ -17,10 +17,10 @@ pub use pool::{global_pool, io_pool, spawn_named, KeyedCoalescer, WorkerPool, Wo
 pub use seqlock::{CachePadded, SeqLock};
 pub use shm::{
     client_flags, control_path_for, default_control_path, default_state_path, osd_event_kind,
-    shm_cmd_kind, state_path_for, CompositorSnapshot, ControlChannel, GenieDoneEvent, KeybindsSignal, OsdEvent,
-    SharedStateReader, SharedStateWriter, ShmBlurSettings, ShmClientSummary, ShmCommand,
-    CMD_RING_LEN, CTL_ABI_VERSION, GENIE_DONE_RING_LEN, MAX_SHM_CLIENTS, OSD_EVENT_RING_LEN,
-    SHARED_STATE_ABI_VERSION,
+    shm_cmd_kind, state_path_for, AnrEvent, CompositorSnapshot, ControlChannel, GenieDoneEvent,
+    KeybindsSignal, OsdEvent, SharedStateReader, SharedStateWriter, ShmBlurSettings,
+    ShmClientSummary, ShmCommand, CMD_RING_LEN, CTL_ABI_VERSION, GENIE_DONE_RING_LEN,
+    MAX_SHM_CLIENTS, OSD_EVENT_RING_LEN, SHARED_STATE_ABI_VERSION,
 };
 pub use timer::{
     global_scheduler, Deadline, EventTimerQueue, FramePacer, MonotonicInstant, PeriodicTimer,

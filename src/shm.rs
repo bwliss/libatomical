@@ -11,7 +11,7 @@ use std::sync::atomic::{fence, AtomicU64, Ordering};
 
 pub const SHARED_STATE_MAGIC: [u8; 8] = *b"ATOMICAL";
 
-pub const SHARED_STATE_ABI_VERSION: u32 = 2;
+pub const SHARED_STATE_ABI_VERSION: u32 = 3;
 
 pub const MAX_KB_LAYOUT_BYTES: usize = 63;
 
@@ -32,6 +32,10 @@ pub const MAX_CLIENT_TITLE_BYTES: usize = 96;
 pub const MAX_CLIENT_MONITOR_BYTES: usize = 24;
 
 pub const MAX_GENIE_APP_ID_BYTES: usize = 62;
+
+pub const MAX_ANR_TITLE_BYTES: usize = 96;
+
+pub const MAX_ANR_APP_ID_BYTES: usize = 64;
 
 pub const CMD_RING_LEN: usize = 64;
 
@@ -104,6 +108,10 @@ pub mod shm_cmd_kind {
     pub const GENIE_TARGETS_CLEAR: u16 = 14;
 
     pub const DISPATCH_ACTION: u16 = 15;
+
+    pub const KILL_CLIENT: u16 = 16;
+
+    pub const ANR_WAIT_CLIENT: u16 = 17;
 }
 
 fn copy_utf8_prefix<const N: usize>(dst: &mut [u8; N], src: &str) -> usize {
@@ -166,6 +174,57 @@ impl GenieDoneEvent {
     #[inline]
     pub fn app_id_str(&self) -> &str {
         let len = usize::from(self.app_id_len).min(MAX_GENIE_APP_ID_BYTES);
+        std::str::from_utf8(&self.app_id[..len]).unwrap_or("")
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnrEvent {
+    pub seq: u64,
+    pub client_id: u64,
+    pub pid: u32,
+    pub elapsed_secs: u16,
+    pub active: u8,
+    pub title_len: u8,
+    pub app_id_len: u8,
+    pub _pad: [u8; 7],
+    pub title: [u8; MAX_ANR_TITLE_BYTES],
+    pub app_id: [u8; MAX_ANR_APP_ID_BYTES],
+}
+
+impl Default for AnrEvent {
+    fn default() -> Self {
+        Self {
+            seq: 0,
+            client_id: 0,
+            pid: 0,
+            elapsed_secs: 0,
+            active: 0,
+            title_len: 0,
+            app_id_len: 0,
+            _pad: [0; 7],
+            title: [0; MAX_ANR_TITLE_BYTES],
+            app_id: [0; MAX_ANR_APP_ID_BYTES],
+        }
+    }
+}
+
+impl AnrEvent {
+    pub fn set_strings(&mut self, title: &str, app_id: &str) {
+        self.title_len = copy_utf8_prefix(&mut self.title, title) as u8;
+        self.app_id_len = copy_utf8_prefix(&mut self.app_id, app_id) as u8;
+    }
+
+    #[inline]
+    pub fn title_str(&self) -> &str {
+        let len = usize::from(self.title_len).min(MAX_ANR_TITLE_BYTES);
+        std::str::from_utf8(&self.title[..len]).unwrap_or("")
+    }
+
+    #[inline]
+    pub fn app_id_str(&self) -> &str {
+        let len = usize::from(self.app_id_len).min(MAX_ANR_APP_ID_BYTES);
         std::str::from_utf8(&self.app_id[..len]).unwrap_or("")
     }
 }
@@ -462,6 +521,8 @@ pub struct CompositorSnapshot {
 
     pub genie_done: [GenieDoneEvent; GENIE_DONE_RING_LEN],
 
+    pub anr: AnrEvent,
+
     pub client_count: u16,
 
     pub _pad_clients: [u8; 6],
@@ -513,6 +574,7 @@ impl Default for CompositorSnapshot {
             osd_events: [OsdEvent::default(); OSD_EVENT_RING_LEN],
             genie_done_seq: 0,
             genie_done: [GenieDoneEvent::default(); GENIE_DONE_RING_LEN],
+            anr: AnrEvent::default(),
             client_count: 0,
             _pad_clients: [0; 6],
             clients: [ShmClientSummary::default(); MAX_SHM_CLIENTS],
@@ -1104,6 +1166,22 @@ impl ShmCommand {
     pub fn close_client(client_id: u64) -> Self {
         Self {
             kind: shm_cmd_kind::CLOSE_CLIENT,
+            arg0: client_id,
+            ..Self::default()
+        }
+    }
+
+    pub fn kill_client(client_id: u64) -> Self {
+        Self {
+            kind: shm_cmd_kind::KILL_CLIENT,
+            arg0: client_id,
+            ..Self::default()
+        }
+    }
+
+    pub fn anr_wait_client(client_id: u64) -> Self {
+        Self {
+            kind: shm_cmd_kind::ANR_WAIT_CLIENT,
             arg0: client_id,
             ..Self::default()
         }
