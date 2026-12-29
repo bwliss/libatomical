@@ -75,6 +75,8 @@ pub mod client_flags {
     pub const URGENT: u16 = 1 << 5;
 
     pub const SCRATCHPAD: u16 = 1 << 6;
+
+    pub const UNRESPONSIVE: u16 = 1 << 7;
 }
 
 pub mod shm_cmd_kind {
