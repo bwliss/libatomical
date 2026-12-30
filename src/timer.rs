@@ -213,6 +213,11 @@ impl FramePacer {
         }
     }
 
+    /// Changes the pace from the next frame on.
+    pub fn set_interval(&mut self, interval: Duration) {
+        self.interval = interval;
+    }
+
     #[must_use]
     pub fn fps(fps: u32) -> Self {
         let hz = u64::from(fps.max(1));
